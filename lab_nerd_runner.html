@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lab Nerd Runner</title>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+body{background:#0a0a1a;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;font-family:'Share Tech Mono',monospace;overflow:hidden;}
+#gameWrapper{position:relative;width:820px;}
+#hud{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;background:#0d0d2a;border:1px solid #1a3a6a;border-bottom:none;border-radius:4px 4px 0 0;}
+.hud-left{display:flex;gap:20px;align-items:center;}
+.hl{font-family:'VT323',monospace;font-size:18px;color:#4af;}
+.hv{font-family:'VT323',monospace;font-size:24px;color:#0ff;}
+#saberHud{font-family:'VT323',monospace;font-size:18px;color:#336;}
+canvas{display:block;border:2px solid #1a3a6a;border-radius:0 0 4px 4px;}
+#overlay,#goScreen{position:absolute;top:44px;left:2px;right:2px;bottom:2px;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(0,0,20,0.9);border-radius:0 0 4px 4px;z-index:10;}
+#goScreen{display:none;}
+.big-title{font-family:'VT323',monospace;font-size:68px;color:#0ff;text-shadow:0 0 20px #0ff;letter-spacing:4px;margin-bottom:6px;}
+.go-title{font-family:'VT323',monospace;font-size:72px;color:#f44;text-shadow:0 0 20px #f44;margin-bottom:10px;}
+.subtitle{font-family:'VT323',monospace;font-size:22px;color:#88ccff;margin-bottom:24px;text-align:center;line-height:1.5;}
+.instr{font-size:12px;color:#6688aa;text-align:center;line-height:2.2;margin-bottom:28px;}
+.instr b{color:#0ff;}
+.btn{font-family:'VT323',monospace;font-size:28px;padding:10px 44px;background:transparent;border:2px solid #0ff;color:#0ff;cursor:pointer;letter-spacing:3px;transition:all .2s;}
+.btn:hover{background:rgba(0,255,255,.1);}
+.btn-r{border-color:#f88;color:#f88;}
+.btn-r:hover{background:rgba(255,100,100,.1);}
+.go-info{font-family:'VT323',monospace;font-size:26px;color:#0ff;margin-bottom:6px;}
+.go-hi{font-family:'VT323',monospace;font-size:20px;color:#88ccff;margin-bottom:28px;}
+</style>
+</head>
+<body>
+<div id="gameWrapper">
+  <div id="hud">
+    <div class="hud-left">
+      <span class="hl">SCORE</span><span class="hv" id="hScore">0</span>
+      <span class="hl">BEST</span><span class="hv" id="hBest">0</span>
+      <span class="hl">LIVES</span><span class="hv" id="hLives">❤❤❤</span>
+      <span class="hl">LVL</span><span class="hv" id="hLvl">1</span>
+    </div>
+    <span id="saberHud">⚡ SABER: —</span>
+  </div>
+  <canvas id="c" width="820" height="340"></canvas>
+  <div id="overlay">
+    <div class="big-title">LAB NERD</div>
+    <div class="subtitle">ENDLESS SCIENCE CHAOS RUNNER<br><small style="font-size:15px;color:#4af;">∞ ENDLESS MODE — GETS FASTER</small></div>
+    <div class="instr">
+      <b>SPACE / UP / TAP</b> — Jump &nbsp;|&nbsp; Double-tap to double jump!<br>
+      <b>DOWN</b> — Duck under airborne objects<br>
+      <b>S / TAP while armed</b> — Swing lightsaber<br>
+      Grab the <b style="color:#4af;">BLUE LASER SWORD ⚡</b> to destroy obstacles!<br>
+      <small style="color:#446688;">Objects at different heights — floor, mid-air, overhead. Jump or duck!</small>
+    </div>
+    <button class="btn" onclick="startGame()">PRESS START</button>
+  </div>
+  <div id="goScreen">
+    <div class="go-title">GAME OVER</div>
+    <div class="go-info" id="goScore"></div>
+    <div class="go-hi" id="goHi"></div>
+    <button class="btn btn-r" onclick="startGame()">TRY AGAIN</button>
+  </div>
+</div>
+
+<script>
+const C = document.getElementById('c');
+const cx = C.getContext('2d');
+const W = 820, H = 340;
+const FLOOR = H - 55;      // y of the ground surface
+const PLAYER_SX = 140;     // player's fixed screen-x
+
+let state = 'menu';
+let score = 0, best = 0, lives = 3, level = 1, frame = 0;
+let scrollX = 0;
+let speed = 4.2;
+let nextSpawnWorldX = 500;
+let spawnGap = 210;
+let obstacles = [], pickups = [], particles = [], floaters = [];
+let hasSaber = false, saberTimer = 0, saberSwing = 0;
+let invincible = 0, shakeAmt = 0;
+
+// Player — screenY is the TOP of the sprite; feet = screenY + h
+let p = {};
+function resetPlayer() {
+  p = { screenY: FLOOR - 52, vy: 0, w: 36, h: 52, jumps: 0, ducking: false, af: 0, at: 0 };
+}
+
+// ── Obstacle types ─────────────────────────────────────────────────────────────
+// yMode:
+//   'floor' — bottom flush with FLOOR (must jump over)
+//   'mid'   — floats at shin/knee level (must jump, can't duck under)
+//   'air'   — floats just above normal head height (must duck under)
+const TYPES = [
+  {id:'desk',   w:56, h:40, canSlice:false, yMode:'floor', pts:10, col:'#8B6914', draw:dDesk},
+  {id:'chair',  w:34, h:46, canSlice:true,  yMode:'floor', pts:10, col:'#cc4422', draw:dChair},
+  {id:'lamp',   w:22, h:54, canSlice:true,  yMode:'floor', pts:15, col:'#ddcc44', draw:dLamp},
+  {id:'robot',  w:38, h:52, canSlice:true,  yMode:'floor', pts:25, col:'#5588cc', draw:dRobot},
+  {id:'book',   w:46, h:36, canSlice:true,  yMode:'mid',   pts:10, col:'#cc3366', draw:dBook},
+  {id:'spider', w:34, h:28, canSlice:true,  yMode:'air',   pts:20, col:'#222',    draw:dSpider},
+  {id:'mouse',  w:28, h:22, canSlice:false, yMode:'floor', pts:15, col:'#eee',    draw:dMouse},
+  {id:'rabbit', w:30, h:38, canSlice:false, yMode:'floor', pts:20, col:'#f0e0d0', draw:dRabbit},
+  {id:'pizza',  w:38, h:30, canSlice:true,  yMode:'mid',   pts:5,  col:'#e8963c', draw:dPizza},
+  {id:'coffee', w:24, h:38, canSlice:true,  yMode:'floor', pts:5,  col:'#4a2c0a', draw:dCoffee},
+  {id:'alien',  w:42, h:46, canSlice:true,  yMode:'floor', pts:30, col:'#44cc88', draw:dAlien},
+];
+
+// Compute the screen-y (top of obstacle) based on its yMode
+function getObsY(type) {
+  if (type.yMode === 'floor') return FLOOR - type.h;
+  if (type.yMode === 'mid')   return FLOOR - type.h - 10;  // floats at shin level; jump to clear
+  if (type.yMode === 'air')   return FLOOR - 52 - type.h - 8; // just above standing player's head; duck
+  return FLOOR - type.h;
+}
+
+// ── Spawn ──────────────────────────────────────────────────────────────────────
+function maybeSpawn() {
+  const rightEdge = scrollX + W;
+  while (nextSpawnWorldX < rightEdge + 80) {
+    const pool = TYPES.filter(t => level >= 2 || (t.id !== 'robot' && t.id !== 'alien'));
+    const type = pool[Math.floor(Math.random() * pool.length)];
+    obstacles.push({
+      ...type,
+      wx: nextSpawnWorldX,
+      y: getObsY(type),
+      t: Math.random() * 100,
+      sliced: false, sliceTimer: 0, angle: 0, angV: 0,
+    });
+    // saber pickup
+    if (!hasSaber && Math.random() < 0.07) {
+      pickups.push({ wx: nextSpawnWorldX + 90 + Math.random() * 60, y: FLOOR - 62, t: 0 });
+    }
+    // occasionally a second obstacle right after (higher levels)
+    if (level >= 3 && Math.random() < 0.3) {
+      nextSpawnWorldX += 120 + Math.random() * 60;
+      const type2 = pool[Math.floor(Math.random() * pool.length)];
+      obstacles.push({
+        ...type2,
+        wx: nextSpawnWorldX,
+        y: getObsY(type2),
+        t: Math.random() * 100,
+        sliced: false, sliceTimer: 0, angle: 0, angV: 0,
+      });
+    }
+    nextSpawnWorldX += spawnGap + Math.random() * 90;
+  }
+}
+
+// ── Obstacle draw functions ────────────────────────────────────────────────────
+function dDesk(x,y,w,h,t){
+  cx.fillStyle='#8B6914'; cx.fillRect(x,y,w,h-8);
+  cx.fillStyle='#6b4f10'; cx.fillRect(x+4,y+h-8,6,8); cx.fillRect(x+w-10,y+h-8,6,8);
+  cx.fillStyle='#334'; cx.fillRect(x+10,y-13,20,14);
+  cx.fillStyle='#0af'; cx.fillRect(x+12,y-11,16,10);
+  cx.fillStyle='#334'; cx.fillRect(x+6,y-2,28,3);
+}
+function dChair(x,y,w,h,t){
+  cx.fillStyle='#cc4422'; cx.fillRect(x+4,y,w-8,h*.5);
+  cx.fillStyle='#aa2200'; cx.fillRect(x+4,y+h*.5,w-8,8);
+  cx.fillStyle='#884400'; cx.fillRect(x+6,y+h*.5+8,5,h*.36); cx.fillRect(x+w-11,y+h*.5+8,5,h*.36);
+}
+function dLamp(x,y,w,h,t){
+  cx.fillStyle='#888'; cx.fillRect(x+w/2-2,y+16,4,h-16);
+  cx.fillStyle='#ddcc44';
+  cx.beginPath(); cx.moveTo(x,y+16); cx.lineTo(x+w,y+16); cx.lineTo(x+w-4,y); cx.lineTo(x+4,y); cx.closePath(); cx.fill();
+  cx.fillStyle='rgba(255,240,100,0.2)'; cx.beginPath(); cx.arc(x+w/2,y+10,24,0,Math.PI*2); cx.fill();
+}
+function dRobot(x,y,w,h,t){
+  const b=Math.sin(t*.12)*2;
+  cx.fillStyle='#5588cc'; cx.fillRect(x+4,y+b,w-8,h*.45);
+  cx.fillStyle='#3366aa'; cx.fillRect(x+8,y-16+b,w-16,16);
+  cx.fillStyle='#0ff'; cx.fillRect(x+10,y-13+b,5,5); cx.fillRect(x+w-15,y-13+b,5,5);
+  cx.fillStyle='#2244aa'; cx.fillRect(x+6,y+h*.45+b,10,h*.42); cx.fillRect(x+w-16,y+h*.45+b,10,h*.42);
+  const aa=Math.sin(t*.18)*.5;
+  cx.save(); cx.translate(x+2,y+b+8); cx.rotate(-aa); cx.fillStyle='#3366aa'; cx.fillRect(0,0,5,18); cx.restore();
+  cx.save(); cx.translate(x+w-7,y+b+8); cx.rotate(aa); cx.fillStyle='#3366aa'; cx.fillRect(0,0,5,18); cx.restore();
+}
+function dBook(x,y,w,h,t){
+  // tumbling book
+  cx.save(); cx.translate(x+w/2,y+h/2); cx.rotate(Math.sin(t*.05)*.15);
+  cx.fillStyle='#cc3366'; cx.fillRect(-w/2,-h/2,w,h);
+  cx.fillStyle='#aa1144'; cx.fillRect(-w/2,-h/2,6,h);
+  for(let i=1;i<5;i++){cx.fillStyle='rgba(255,255,255,.15)'; cx.fillRect(-w/2+6,(-h/2)+i*(h/5),w-8,2);}
+  cx.fillStyle='#fff'; cx.font='bold 8px monospace'; cx.textAlign='center'; cx.fillText('SCIENCE',0,3); cx.textAlign='left';
+  cx.restore();
+}
+function dSpider(x,y,w,h,t){
+  const b=Math.sin(t*.15)*5;
+  // hanging thread from ceiling
+  cx.strokeStyle='rgba(200,200,200,.35)'; cx.lineWidth=1;
+  cx.beginPath(); cx.moveTo(x+w/2,y+b); cx.lineTo(x+w/2,0); cx.stroke();
+  cx.fillStyle='#111'; cx.beginPath(); cx.arc(x+w/2,y+h/2+b,h/2,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#f00'; cx.beginPath(); cx.arc(x+w/2,y+h/2+b,4,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#333'; cx.lineWidth=2;
+  for(let i=0;i<4;i++){
+    const a=(i/3)*Math.PI*.8+.2;
+    cx.beginPath(); cx.moveTo(x+w/2,y+h/2+b); cx.lineTo(x+w/2-Math.cos(a)*22,y+h/2+b+Math.sin(a)*10+Math.sin(t*.2+i)*4); cx.stroke();
+    cx.beginPath(); cx.moveTo(x+w/2,y+h/2+b); cx.lineTo(x+w/2+Math.cos(a)*22,y+h/2+b+Math.sin(a)*10+Math.sin(t*.2+i)*4); cx.stroke();
+  }
+}
+function dMouse(x,y,w,h,t){
+  cx.fillStyle='#eee'; cx.beginPath(); cx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#ffaacc'; cx.beginPath(); cx.arc(x+5,y+5,6,0,Math.PI*2); cx.fill(); cx.beginPath(); cx.arc(x+w-5,y+5,6,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#222'; cx.beginPath(); cx.arc(x+w/2-5,y+h/2-2,3,0,Math.PI*2); cx.fill(); cx.beginPath(); cx.arc(x+w/2+5,y+h/2-2,3,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#f88'; cx.beginPath(); cx.arc(x+w/2,y+h/2+4,3,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#ccc'; cx.lineWidth=2; cx.beginPath(); cx.moveTo(x+w,y+h/2); cx.quadraticCurveTo(x+w+10,y+h/2-8,x+w+14,y+h/2+6); cx.stroke();
+}
+function dRabbit(x,y,w,h,t){
+  const hop=Math.abs(Math.sin(t*.18))*5;
+  cx.fillStyle='#f0e0d0';
+  cx.beginPath(); cx.ellipse(x+w/2,y+h*.65-hop,w/2,h*.32,0,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(x+w/2,y+h*.3-hop,h*.22,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#e0c0b0'; cx.fillRect(x+w/2-10,y-hop,7,20); cx.fillRect(x+w/2+3,y-hop,7,20);
+  cx.fillStyle='#ffaacc'; cx.fillRect(x+w/2-8,y+2-hop,3,14); cx.fillRect(x+w/2+5,y+2-hop,3,14);
+  cx.fillStyle='#222'; cx.beginPath(); cx.arc(x+w/2-4,y+h*.26-hop,3,0,Math.PI*2); cx.fill(); cx.beginPath(); cx.arc(x+w/2+4,y+h*.26-hop,3,0,Math.PI*2); cx.fill();
+}
+function dPizza(x,y,w,h,t){
+  cx.save(); cx.translate(x+w/2,y+h/2); cx.rotate(t*.09);
+  cx.fillStyle='#e8963c'; cx.beginPath(); cx.arc(0,0,w/2,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#c0522c'; cx.beginPath(); cx.arc(0,0,w/2-3,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#f0c030'; cx.beginPath(); cx.arc(0,0,w/2-6,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#882200'; for(let i=0;i<5;i++){cx.beginPath();cx.arc(Math.cos(i*1.26)*7,Math.sin(i*1.26)*7,3,0,Math.PI*2);cx.fill();}
+  cx.restore();
+}
+function dCoffee(x,y,w,h,t){
+  cx.fillStyle='#4a2c0a'; cx.fillRect(x+2,y+h*.3,w-4,h*.7);
+  cx.fillStyle='#6b3c10'; cx.fillRect(x+2,y+h*.3,w-4,5);
+  cx.strokeStyle='#6b3c10'; cx.lineWidth=4; cx.beginPath(); cx.arc(x+w+2,y+h*.55,8,-Math.PI*.6,Math.PI*.6); cx.stroke();
+  cx.fillStyle='#2a160a'; cx.fillRect(x+4,y+h*.32,w-8,8);
+  cx.strokeStyle='rgba(200,200,200,.4)'; cx.lineWidth=2;
+  for(let i=0;i<3;i++){cx.beginPath();cx.moveTo(x+6+i*6,y+h*.22);cx.quadraticCurveTo(x+4+i*6+Math.sin(frame*.08)*3,y+h*.08,x+7+i*6,y-2);cx.stroke();}
+}
+function dAlien(x,y,w,h,t){
+  const b=Math.sin(t*.1)*4;
+  cx.fillStyle='#44cc88';
+  cx.beginPath(); cx.ellipse(x+w/2,y+h*.65+b,w*.42,h*.3,0,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.ellipse(x+w/2,y+h*.28+b,w*.42,h*.32,0,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#001a00';
+  cx.beginPath(); cx.ellipse(x+w/2-9,y+h*.25+b,8,10,-.3,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.ellipse(x+w/2+9,y+h*.25+b,8,10,.3,0,Math.PI*2); cx.fill();
+  cx.fillStyle='#00ff88';
+  cx.beginPath(); cx.arc(x+w/2-9,y+h*.25+b,4,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(x+w/2+9,y+h*.25+b,4,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#226644'; cx.lineWidth=2;
+  cx.beginPath(); cx.moveTo(x+w/2-6,y+h*.02+b); cx.lineTo(x+w/2-14,y-14+b); cx.stroke();
+  cx.beginPath(); cx.moveTo(x+w/2+6,y+h*.02+b); cx.lineTo(x+w/2+14,y-14+b); cx.stroke();
+  cx.fillStyle='#ff6600';
+  cx.beginPath(); cx.arc(x+w/2-14,y-14+b,4,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(x+w/2+14,y-14+b,4,0,Math.PI*2); cx.fill();
+}
+
+// ── Player draw ────────────────────────────────────────────────────────────────
+function drawPlayer() {
+  const x = PLAYER_SX;
+  const y = p.screenY;
+  const duck = p.ducking;
+  cx.save();
+  if (duck) {
+    cx.translate(x, y + p.h * 0.4);
+    cx.scale(1, 0.55);
+  } else {
+    cx.translate(x, y);
+  }
+
+  // legs (only when not ducking)
+  if (!duck) {
+    const ls = Math.sin(p.af * 0.28) * 13;
+    cx.fillStyle = '#c8a060';
+    cx.save(); cx.translate(10,36); cx.rotate(ls*.055); cx.fillRect(-5,0,10,18); cx.restore();
+    cx.save(); cx.translate(26,36); cx.rotate(-ls*.055); cx.fillRect(-5,0,10,18); cx.restore();
+    cx.fillStyle='#443322'; cx.fillRect(4,52,13,5); cx.fillRect(19,52,13,5);
+  }
+  // body
+  cx.fillStyle='#3a7a3a'; cx.fillRect(4,22,28,duck?14:22);
+  cx.fillStyle='#2a5a2a'; cx.fillRect(12,22,12,4);
+  // arms + saber
+  if (!duck) {
+    const as=Math.sin(p.af*.28)*10;
+    cx.fillStyle='#3a7a3a';
+    cx.save(); cx.translate(4,24); cx.rotate(-as*.055); cx.fillRect(-4,0,8,15); cx.restore();
+    cx.save();
+    cx.translate(32,24);
+    cx.rotate(as*.055+(saberSwing>0?-saberSwing*.07:0));
+    cx.fillStyle='#3a7a3a'; cx.fillRect(-4,0,8,15);
+    if(hasSaber){
+      cx.fillStyle='#888'; cx.fillRect(-2,13,7,8);
+      cx.fillStyle='#4488ff'; cx.shadowColor='#4488ff'; cx.shadowBlur=saberSwing>0?20:9;
+      cx.fillRect(0,20,5,saberSwing>0?46:30);
+      cx.fillStyle='#ccddff'; cx.fillRect(1,20,2,saberSwing>0?44:28);
+      cx.shadowBlur=0;
+    }
+    cx.restore();
+  }
+  // hands
+  if(!duck){cx.fillStyle='#f0c898'; cx.fillRect(0,36,8,7); cx.fillRect(28,36,8,7);}
+  // head
+  cx.fillStyle='#f0c898'; cx.fillRect(8,2,20,22);
+  cx.fillStyle='#5a3a10'; cx.fillRect(8,2,20,6); cx.fillRect(8,2,5,14);
+  // glasses
+  cx.strokeStyle='#222'; cx.lineWidth=1.5;
+  cx.strokeRect(9,10,8,7); cx.strokeRect(19,10,8,7);
+  cx.beginPath(); cx.moveTo(17,13); cx.lineTo(19,13); cx.stroke();
+  cx.beginPath(); cx.moveTo(9,13); cx.lineTo(7,13); cx.stroke();
+  cx.beginPath(); cx.moveTo(27,13); cx.lineTo(29,13); cx.stroke();
+  cx.fillStyle='#222';
+  cx.beginPath(); cx.arc(13,13,2.5,0,Math.PI*2); cx.fill();
+  cx.beginPath(); cx.arc(23,13,2.5,0,Math.PI*2); cx.fill();
+  cx.strokeStyle='#c07050'; cx.lineWidth=1.5;
+  cx.beginPath(); cx.moveTo(13,20); cx.quadraticCurveTo(18,24,24,20); cx.stroke();
+  // pocket protector
+  cx.fillStyle='#fff'; cx.fillRect(8,24,7,8);
+  cx.fillStyle='#aaa'; cx.fillRect(9,24,1,7); cx.fillRect(11,24,1,6); cx.fillRect(13,24,1,5);
+
+  cx.restore();
+}
+
+// ── Saber pickup draw ──────────────────────────────────────────────────────────
+function drawSaberPickup(sx, y, t) {
+  const bob = Math.sin(t * .08) * 5;
+  cx.save(); cx.translate(sx, y + bob);
+  cx.shadowColor='#4488ff'; cx.shadowBlur=16;
+  cx.fillStyle='#4488ff'; cx.fillRect(6,0,6,38);
+  cx.fillStyle='#ccddff'; cx.fillRect(8,0,2,36);
+  cx.shadowBlur=0;
+  cx.fillStyle='#888'; cx.fillRect(4,36,10,10);
+  cx.restore();
+}
+
+// ── Background ─────────────────────────────────────────────────────────────────
+function drawBg() {
+  cx.fillStyle='#111128'; cx.fillRect(0,0,W,H);
+
+  // wall tiles
+  const tileW=80, tOff=(scrollX*.25)%tileW;
+  for(let i=-1;i<W/tileW+2;i++){
+    cx.strokeStyle='#1a1a44'; cx.lineWidth=1;
+    cx.strokeRect(i*tileW-tOff,0,tileW,FLOOR);
+  }
+  // whiteboards
+  const wbW=240, wbOff=(scrollX*.18)%wbW;
+  for(let i=-1;i<W/wbW+2;i++){
+    const wx=i*wbW-wbOff+20;
+    cx.fillStyle='#f0f0ff'; cx.fillRect(wx,25,110,72);
+    cx.strokeStyle='#999'; cx.lineWidth=2; cx.strokeRect(wx,25,110,72);
+    cx.strokeStyle='#88aaff'; cx.lineWidth=1;
+    for(let j=0;j<5;j++){cx.beginPath();cx.moveTo(wx+8,43+j*10);cx.lineTo(wx+90+Math.sin(j*1.4+wx*.01)*8,43+j*10);cx.stroke();}
+    cx.fillStyle='#ff4444'; cx.beginPath(); cx.arc(wx+96,40,4,0,Math.PI*2); cx.fill();
+  }
+  // ceiling lights
+  const lW=200, lOff=(scrollX*.7)%lW;
+  for(let i=-1;i<W/lW+2;i++){
+    const lx=i*lW-lOff;
+    cx.fillStyle='#223'; cx.fillRect(lx-10,0,60,10);
+    cx.fillStyle='#aaccff'; cx.fillRect(lx,4,40,5);
+    cx.fillStyle='rgba(150,190,255,.07)';
+    cx.beginPath(); cx.moveTo(lx,9); cx.lineTo(lx-40,FLOOR); cx.lineTo(lx+80,FLOOR); cx.lineTo(lx+40,9); cx.closePath(); cx.fill();
+  }
+  // floor tiles
+  const fW=56, fOff=scrollX%fW;
+  for(let i=-1;i<W/fW+2;i++){
+    cx.fillStyle=i%2===0?'#1c1c44':'#18183a';
+    cx.fillRect(i*fW-fOff,FLOOR,fW,H-FLOOR);
+  }
+  cx.fillStyle='#2a2a66'; cx.fillRect(0,FLOOR,W,3);
+  cx.fillStyle='#1a1a55'; cx.fillRect(0,FLOOR+3,W,2);
+}
+
+// ── Collision ──────────────────────────────────────────────────────────────────
+function playerHits(ox,oy,ow,oh){
+  // Player hitbox — slight x inset, ducking raises the top of the box
+  const duckShift = p.ducking ? p.h*0.4 : 0;
+  const ph = p.ducking ? p.h*0.55 : p.h;
+  const px1=PLAYER_SX+5, px2=PLAYER_SX+p.w-5;
+  const py1=p.screenY+duckShift+3, py2=p.screenY+duckShift+ph-2;
+  return px1<ox+ow-2 && px2>ox+2 && py1<oy+oh && py2>oy;
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────────
+function spawnParts(x,y,col,n){
+  for(let i=0;i<n;i++) particles.push({
+    x,y,vx:(Math.random()-.5)*7,vy:Math.random()*-6-1,
+    life:1,decay:.04+Math.random()*.04,col,sz:3+Math.random()*5
+  });
+}
+function spawnFloat(x,y,txt){floaters.push({x,y,txt,life:1});}
+
+// ── HUD ────────────────────────────────────────────────────────────────────────
+function updateHUD(){
+  document.getElementById('hScore').textContent=score;
+  document.getElementById('hBest').textContent=best;
+  document.getElementById('hLives').textContent='❤'.repeat(lives);
+  document.getElementById('hLvl').textContent=level;
+  const sh=document.getElementById('saberHud');
+  if(hasSaber){sh.textContent=`⚡ SABER: ${Math.ceil(saberTimer/60)}s`;sh.style.color='#4af';}
+  else{sh.textContent='⚡ SABER: —';sh.style.color='#336';}
+}
+
+// ── Start ──────────────────────────────────────────────────────────────────────
+function startGame(){
+  document.getElementById('overlay').style.display='none';
+  document.getElementById('goScreen').style.display='none';
+  resetPlayer();
+  obstacles=[];pickups=[];particles=[];floaters=[];
+  score=0;lives=3;level=1;frame=0;
+  scrollX=0;speed=4.2;nextSpawnWorldX=460;spawnGap=210;
+  hasSaber=false;saberTimer=0;saberSwing=0;invincible=0;shakeAmt=0;
+  maybeSpawn();
+  updateHUD();
+  state='playing';
+}
+
+// ── Game loop ──────────────────────────────────────────────────────────────────
+function gameLoop(){
+  requestAnimationFrame(gameLoop);
+  if(state!=='playing') return;
+  frame++;
+
+  // level up
+  const nl=1+Math.floor(score/250);
+  if(nl!==level){
+    level=nl;
+    speed=Math.min(4.2+(level-1)*.5,12);
+    spawnGap=Math.max(110,210-(level-1)*12);
+  }
+
+  scrollX+=speed;
+  maybeSpawn();
+
+  // physics
+  p.vy+=0.88; p.screenY+=p.vy;
+  if(p.screenY>=FLOOR-p.h){p.screenY=FLOOR-p.h;p.vy=0;p.jumps=0;}
+  if(p.screenY<0){p.screenY=0;p.vy=0;}
+
+  p.at++; if(p.at>3){p.af++;p.at=0;}
+
+  if(hasSaber){saberTimer--;if(saberTimer<=0){hasSaber=false;saberTimer=0;}}
+  if(saberSwing>0) saberSwing=Math.max(0,saberSwing-3);
+  if(invincible>0) invincible--;
+  shakeAmt*=.75;
+
+  // obstacles
+  for(let i=obstacles.length-1;i>=0;i--){
+    const o=obstacles[i];
+    o.t++;
+    const sx=o.wx-scrollX;
+    if(sx+o.w<-10){obstacles.splice(i,1);score+=2;continue;}
+    if(sx>W+100) continue;
+
+    if(o.sliced){
+      o.angle+=o.angV; o.y+=5; o.sliceTimer--;
+      if(o.sliceTimer<=0) obstacles.splice(i,1);
+      continue;
+    }
+
+    // saber
+    if(hasSaber&&saberSwing>5&&o.canSlice){
+      if(sx<PLAYER_SX+p.w+50&&sx+o.w>PLAYER_SX+p.w-4&&
+         o.y<p.screenY+p.h&&o.y+o.h>p.screenY){
+        o.sliced=true;o.sliceTimer=28;o.angV=(Math.random()-.5)*.5;
+        spawnParts(sx+o.w/2,o.y+o.h/2,o.col,14);
+        spawnFloat(sx,o.y-22,'+'+o.pts+'!');
+        score+=o.pts;
+        obstacles.splice(i,1);
+        continue;
+      }
+    }
+
+    // collision
+    if(invincible===0&&playerHits(sx,o.y,o.w,o.h)){
+      hitPlayer(sx+o.w/2,o.y+o.h/2);
+      obstacles.splice(i,1);
+    }
+  }
+
+  // pickups
+  for(let i=pickups.length-1;i>=0;i--){
+    const pk=pickups[i]; pk.t++;
+    const sx=pk.wx-scrollX;
+    if(sx+18<0){pickups.splice(i,1);continue;}
+    if(PLAYER_SX+5<sx+18&&PLAYER_SX+p.w-5>sx&&
+       p.screenY+3<pk.y+46&&p.screenY+p.h>pk.y){
+      hasSaber=true;saberTimer=600;
+      spawnParts(sx+9,pk.y+23,'#4488ff',18);
+      spawnFloat(sx,pk.y-22,'SABER!');
+      pickups.splice(i,1);
+    }
+  }
+
+  particles=particles.filter(pt=>{pt.x+=pt.vx;pt.y+=pt.vy;pt.vy+=.22;pt.life-=pt.decay;return pt.life>0;});
+  floaters=floaters.filter(f=>{f.y-=1.2;f.life-=.025;return f.life>0;});
+
+  if(frame%5===0) score++;
+  if(score>best) best=score;
+  updateHUD();
+
+  // render
+  cx.save();
+  if(shakeAmt>.5) cx.translate((Math.random()-.5)*shakeAmt,(Math.random()-.5)*shakeAmt*.6);
+
+  drawBg();
+
+  for(const pk of pickups) drawSaberPickup(pk.wx-scrollX,pk.y,pk.t);
+
+  for(const o of obstacles){
+    const sx=o.wx-scrollX;
+    cx.save();
+    if(o.sliced){
+      cx.globalAlpha=o.sliceTimer/28;
+      cx.translate(sx+o.w/2,o.y+o.h/2); cx.rotate(o.angle); cx.translate(-o.w/2,-o.h/2);
+      o.draw(0,0,o.w,o.h,o.t);
+    } else {
+      o.draw(sx,o.y,o.w,o.h,o.t);
+    }
+    cx.restore();
+  }
+
+  if(invincible===0||Math.floor(invincible/5)%2===0) drawPlayer();
+
+  cx.save();
+  for(const pt of particles){
+    cx.globalAlpha=pt.life; cx.fillStyle=pt.col;
+    cx.fillRect(pt.x-pt.sz/2,pt.y-pt.sz/2,pt.sz,pt.sz);
+  }
+  cx.restore();
+
+  cx.save();
+  for(const f of floaters){
+    cx.globalAlpha=f.life; cx.fillStyle='#ffee44';
+    cx.font='bold 16px VT323,monospace'; cx.textAlign='center';
+    cx.fillText(f.txt,f.x,f.y);
+  }
+  cx.textAlign='left'; cx.restore();
+
+  if(hasSaber){
+    const bw=(saberTimer/600)*190;
+    cx.fillStyle='rgba(0,0,0,.5)'; cx.fillRect(8,H-16,190,9);
+    cx.fillStyle='#4488ff'; cx.shadowColor='#4488ff'; cx.shadowBlur=6;
+    cx.fillRect(8,H-16,bw,9); cx.shadowBlur=0;
+    cx.fillStyle='#aaccff'; cx.font='10px Share Tech Mono';
+    cx.fillText('SABER',12,H-8);
+  }
+
+  cx.restore();
+}
+
+function hitPlayer(ex,ey){
+  lives--;
+  spawnParts(ex,ey,'#ff4444',16);
+  shakeAmt=14; invincible=100;
+  updateHUD();
+  if(lives<=0){
+    state='gameover';
+    document.getElementById('goScreen').style.display='flex';
+    document.getElementById('goScore').textContent='SCORE: '+score;
+    document.getElementById('goHi').textContent='HIGH SCORE: '+best;
+  }
+}
+
+// ── Input ──────────────────────────────────────────────────────────────────────
+function doJump(){if(state!=='playing')return;if(p.jumps<2){p.vy=p.jumps===0?-13:-10.5;p.jumps++;}}
+function doSwing(){if(state==='playing'&&hasSaber)saberSwing=28;}
+
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();doJump();}
+  if(e.code==='ArrowDown'){e.preventDefault();p.ducking=true;}
+  if(e.code==='KeyS') doSwing();
+});
+document.addEventListener('keyup',e=>{if(e.code==='ArrowDown')p.ducking=false;});
+C.addEventListener('click',()=>{if(hasSaber)doSwing();else doJump();});
+C.addEventListener('touchstart',e=>{e.preventDefault();if(hasSaber)doSwing();else doJump();},{passive:false});
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
